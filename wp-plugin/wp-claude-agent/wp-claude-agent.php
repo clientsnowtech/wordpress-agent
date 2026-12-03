@@ -1,8 +1,8 @@
 <?php
 /**
- * Plugin Name: WP Claude Agent
- * Description: Connects this WordPress site to Claude Code via a session token + REST API. Lets Claude read/write files, run DB queries, eval PHP, manage plugins/options, and upload media. FULL POWER — use only on sites you own.
- * Version: 1.5.0
+ * Plugin Name: Remote Agent
+ * Description: Connects this WordPress site to your remote AI coding agent via a session token + REST API. Lets the agent read/write files, run DB queries, eval PHP, manage plugins/options, and upload media. FULL POWER — use only on sites you own.
+ * Version: 1.5.1
  * Author: ClientsNow
  * License: GPL-2.0+
  * Requires at least: 5.8
@@ -14,7 +14,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'CLAUDE_BRIDGE_NS', 'claude-bridge/v1' );
+define( 'CLAUDE_BRIDGE_NS', 'remote-agent/v1' );
+define( 'CLAUDE_BRIDGE_LEGACY_NS', 'claude-bridge/v1' );            // pre-1.5.1 address: existing connections still use it
 define( 'CLAUDE_BRIDGE_OPT_HASH', 'claude_bridge_token_hash' );
 define( 'CLAUDE_BRIDGE_OPT_EXP', 'claude_bridge_token_expires' );
 define( 'CLAUDE_BRIDGE_OPT_CLIENT', 'claude_bridge_client_ip' );   // locks token to one client
@@ -31,7 +32,7 @@ define( 'CLAUDE_BRIDGE_DEFAULT_TTL', 8 * HOUR_IN_SECONDS );        // session le
 define( 'CLAUDE_BRIDGE_LOG_MAX', 60 );                             // audit entries kept
 define( 'CLAUDE_BRIDGE_MAX_FAILS', 8 );                            // failed token tries...
 define( 'CLAUDE_BRIDGE_LOCKOUT', 15 * MINUTE_IN_SECONDS );         // ...before IP lockout
-define( 'CLAUDE_BRIDGE_VERSION', '1.5.0' );                        // keep in sync with header
+define( 'CLAUDE_BRIDGE_VERSION', '1.5.1' );                        // keep in sync with header
 
 /* -------------------------------------------------------------------------
  * Over-the-air updates from the Powerhouse release server (checksum-verified)
@@ -47,10 +48,10 @@ Claude_Bridge_OTA_Updater::init(
 	array(
 		'file'            => __FILE__,
 		'slug'            => 'wp-claude-agent',
-		'name'            => 'WP Claude Agent',
-		'prefix'          => 'claude_bridge',
+		'name'            => 'Remote Agent',
+		'prefix'          => 'remote_agent',
 		'origin_constant' => 'CLAUDE_BRIDGE_UPDATE_ORIGIN',
-		'settings_url'    => admin_url( 'tools.php?page=claude-bridge' ),
+		'settings_url'    => admin_url( 'tools.php?page=remote-agent' ),
 	)
 );
 
@@ -60,6 +61,12 @@ add_action(
 	function () {
 		if ( false !== get_option( CLAUDE_BRIDGE_OPT_MANIFEST, false ) ) {
 			delete_option( CLAUDE_BRIDGE_OPT_MANIFEST );
+		}
+		// 1.5.0 kept its update-check status under the old prefix.
+		if ( false !== get_site_option( 'claude_bridge_ota_status', false ) ) {
+			delete_site_option( 'claude_bridge_ota_status' );
+			delete_site_option( 'claude_bridge_ota_last_install' );
+			delete_site_transient( 'claude_bridge_ota_release' );
 		}
 	}
 );
@@ -243,7 +250,7 @@ function claude_bridge_check_auth( WP_REST_Request $request ) {
 
 	// Master kill switch.
 	if ( ! get_option( CLAUDE_BRIDGE_OPT_ENABLED, 1 ) ) {
-		return new WP_Error( 'disabled', 'WP Claude Agent is disabled.', array( 'status' => 403 ) );
+		return new WP_Error( 'disabled', 'Remote Agent is disabled.', array( 'status' => 403 ) );
 	}
 
 	// IP allowlist: when configured, only listed IPs may use the bridge — a valid
@@ -251,7 +258,7 @@ function claude_bridge_check_auth( WP_REST_Request $request ) {
 	$allow = claude_bridge_ip_allowlist();
 	if ( ! empty( $allow ) && ! in_array( $ip, $allow, true ) ) {
 		claude_bridge_log( 'ip.blocked', array(), $ip );
-		return new WP_Error( 'ip_blocked', 'Your IP is not allowlisted for WP Claude Agent.', array( 'status' => 403 ) );
+		return new WP_Error( 'ip_blocked', 'Your IP is not allowlisted for Remote Agent.', array( 'status' => 403 ) );
 	}
 
 	// Brute-force lockout.
@@ -285,7 +292,7 @@ function claude_bridge_check_auth( WP_REST_Request $request ) {
 	$exp  = (int) get_option( CLAUDE_BRIDGE_OPT_EXP );
 
 	if ( empty( $hash ) ) {
-		return new WP_Error( 'no_token', 'No session token active. Generate one in WP admin → Tools → WP Claude Agent.', array( 'status' => 401 ) );
+		return new WP_Error( 'no_token', 'No session token active. Generate one in WP admin → Tools → Remote Agent.', array( 'status' => 401 ) );
 	}
 	if ( time() > $exp ) {
 		claude_bridge_revoke_token();
@@ -372,7 +379,7 @@ add_action( 'rest_api_init', function () {
 	$auth = 'claude_bridge_check_auth';
 
 	$route = function ( $path, $cb, $methods = 'POST' ) use ( $auth ) {
-		register_rest_route( CLAUDE_BRIDGE_NS, $path, array(
+		$args = array(
 			'methods'             => $methods,
 			'callback'            => function ( $request ) use ( $cb, $path ) {
 				// Never let upstream caches (LiteSpeed, Cloudflare, browser) keep
@@ -391,7 +398,10 @@ add_action( 'rest_api_init', function () {
 				return call_user_func( $cb, $request );
 			},
 			'permission_callback' => $auth,
-		) );
+		);
+		register_rest_route( CLAUDE_BRIDGE_NS, $path, $args );
+		// Same handler and same auth; kept out of the /wp-json/ index.
+		register_rest_route( CLAUDE_BRIDGE_LEGACY_NS, $path, array_merge( $args, array( 'show_in_index' => false ) ) );
 	};
 
 	$route( '/ping', 'claude_bridge_ep_ping', 'GET' );
@@ -409,6 +419,19 @@ add_action( 'rest_api_init', function () {
 	$route( '/options/get', 'claude_bridge_ep_options_get' );
 	$route( '/options/set', 'claude_bridge_ep_options_set' );
 	$route( '/media/upload', 'claude_bridge_ep_media_upload' );
+} );
+
+// List only the current address in the public /wp-json/ index.
+add_filter( 'rest_index', function ( $response ) {
+	$data = $response->get_data();
+	if ( isset( $data['namespaces'] ) ) {
+		$data['namespaces'] = array_values( array_diff( $data['namespaces'], array( CLAUDE_BRIDGE_LEGACY_NS ) ) );
+	}
+	if ( isset( $data['routes'] ) ) {
+		unset( $data['routes'][ '/' . CLAUDE_BRIDGE_LEGACY_NS ] );
+	}
+	$response->set_data( $data );
+	return $response;
 } );
 
 /* ----------------------------- endpoints ------------------------------- */
@@ -729,11 +752,11 @@ function claude_bridge_ep_media_upload( WP_REST_Request $r ) {
 }
 
 /* -------------------------------------------------------------------------
- * Admin UI — Tools → WP Claude Agent
+ * Admin UI — Tools → Remote Agent
  * ---------------------------------------------------------------------- */
 
 add_action( 'admin_menu', function () {
-	add_management_page( 'WP Claude Agent', 'WP Claude Agent', 'manage_options', 'claude-bridge', 'claude_bridge_admin_page' );
+	add_management_page( 'Remote Agent', 'Remote Agent', 'manage_options', 'remote-agent', 'claude_bridge_admin_page' );
 } );
 
 function claude_bridge_admin_page() {
@@ -744,8 +767,8 @@ function claude_bridge_admin_page() {
 	$new_token  = null;
 	$new_static = null;
 
-	if ( isset( $_POST['claude_bridge_action'] ) && check_admin_referer( 'claude_bridge_nonce' ) ) {
-		switch ( $_POST['claude_bridge_action'] ) {
+	if ( isset( $_POST['remote_agent_action'] ) && check_admin_referer( 'claude_bridge_nonce' ) ) {
+		switch ( $_POST['remote_agent_action'] ) {
 			case 'generate':
 				$ttl       = isset( $_POST['ttl'] ) ? (int) $_POST['ttl'] : CLAUDE_BRIDGE_DEFAULT_TTL;
 				$new_token = claude_bridge_generate_token( $ttl );
@@ -793,7 +816,6 @@ function claude_bridge_admin_page() {
 	$owner      = get_option( CLAUDE_BRIDGE_OPT_CLIENT );
 	$base_url   = rest_url( CLAUDE_BRIDGE_NS );
 	$is_https   = ( strpos( $base_url, 'https://' ) === 0 );
-	$mcp_path   = wp_normalize_path( WP_PLUGIN_DIR ); // hint only
 	$log        = array_reverse( (array) get_option( CLAUDE_BRIDGE_OPT_LOG, array() ) );
 	$allowlist  = (string) get_option( CLAUDE_BRIDGE_OPT_ALLOWLIST, '' );
 	$static_set = (string) get_option( CLAUDE_BRIDGE_OPT_STATIC, '' ) !== '';
@@ -821,10 +843,10 @@ function claude_bridge_admin_page() {
 		.cb-cap{columns:2;font-size:13px;color:#444}
 	</style>
 	<div class="wrap cb-wrap">
-		<h1>🔌 WP Claude Agent</h1>
+		<h1>🔌 Remote Agent</h1>
 
 		<div class="cb-card cb-danger">
-			<strong style="color:#b32d2e">⚠ Full access:</strong> a session token grants complete file, database and PHP (RCE) control of this site. Share only with your own Claude Code. Generating a new key kills the old one; one client may use a token at a time.
+			<strong style="color:#b32d2e">⚠ Full access:</strong> a session token grants complete file, database and PHP (RCE) control of this site. Share only with your own agent. Generating a new key kills the old one; one client may use a token at a time.
 		</div>
 
 		<!-- STATUS -->
@@ -835,7 +857,7 @@ function claude_bridge_admin_page() {
 					<span class="cb-badge <?php echo $enabled ? 'cb-on' : 'cb-off'; ?>"><?php echo $enabled ? 'Enabled' : 'Disabled'; ?></span>
 					<form method="post" style="display:inline;margin-left:8px">
 						<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-						<input type="hidden" name="claude_bridge_action" value="toggle" />
+						<input type="hidden" name="remote_agent_action" value="toggle" />
 						<button class="button button-small"><?php echo $enabled ? 'Disable' : 'Enable'; ?></button>
 					</form>
 				</div>
@@ -862,7 +884,7 @@ function claude_bridge_admin_page() {
 					<?php if ( $lock_stats['tracked'] > 0 ) : ?>
 					<form method="post" style="display:inline;margin-left:8px">
 						<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-						<input type="hidden" name="claude_bridge_action" value="unlock" />
+						<input type="hidden" name="remote_agent_action" value="unlock" />
 						<button class="button button-small">Clear all lockouts</button>
 					</form>
 					<?php endif; ?>
@@ -875,16 +897,8 @@ function claude_bridge_admin_page() {
 		<div class="cb-card" style="border-color:#aedcb6">
 			<h2>✅ New session key — copy now (shown once)</h2>
 			<div class="cb-code" id="cb-token"><button type="button" class="cb-copy" data-copy="cb-token">Copy</button><?php echo esc_html( $new_token ); ?></div>
-			<p style="margin-bottom:6px">Paste into Claude Code (one line):</p>
-			<div class="cb-code" id="cb-cmd"><button type="button" class="cb-copy" data-copy="cb-cmd">Copy</button><?php
-				echo esc_html(
-					'claude mcp add wp-bridge '
-					. '--env WP_BRIDGE_URL=' . $base_url . ' '
-					. '--env WP_BRIDGE_TOKEN=' . $new_token . ' '
-					. '-- node "' . $mcp_path . '/../../wordpress-agent/mcp-server/index.js"'
-				);
-			?></div>
-			<p style="color:#777;font-size:12px">Adjust the path to wherever <code>mcp-server/index.js</code> lives on your machine.</p>
+			<p style="margin-bottom:6px">API base URL — enter this with the token in your agent:</p>
+			<div class="cb-code" id="cb-cmd"><button type="button" class="cb-copy" data-copy="cb-cmd">Copy</button><?php echo esc_html( $base_url ); ?></div>
 		</div>
 		<?php endif; ?>
 
@@ -893,7 +907,7 @@ function claude_bridge_admin_page() {
 			<h2>Generate session key</h2>
 			<form method="post">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="generate" />
+				<input type="hidden" name="remote_agent_action" value="generate" />
 				<label>Session length:
 					<select name="ttl">
 						<option value="3600">1 hour</option>
@@ -907,7 +921,7 @@ function claude_bridge_admin_page() {
 			<?php if ( $has_active ) : ?>
 			<form method="post" style="margin-top:10px">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="revoke" />
+				<input type="hidden" name="remote_agent_action" value="revoke" />
 				<?php submit_button( 'Revoke Active Token', 'delete', 'submit', false ); ?>
 			</form>
 			<?php endif; ?>
@@ -918,16 +932,8 @@ function claude_bridge_admin_page() {
 		<div class="cb-card" style="border-color:#aedcb6">
 			<h2>✅ Permanent token set — copy now</h2>
 			<div class="cb-code" id="cb-stoken"><button type="button" class="cb-copy" data-copy="cb-stoken">Copy</button><?php echo esc_html( $new_static ); ?></div>
-			<p style="margin-bottom:6px">Paste into Claude Code once (one line) — never expires, so you set it only this once:</p>
-			<div class="cb-code" id="cb-scmd"><button type="button" class="cb-copy" data-copy="cb-scmd">Copy</button><?php
-				echo esc_html(
-					'claude mcp add wp-bridge '
-					. '--env WP_BRIDGE_URL=' . $base_url . ' '
-					. '--env WP_BRIDGE_TOKEN=' . $new_static . ' '
-					. '-- node "' . $mcp_path . '/../../wordpress-agent/mcp-server/index.js"'
-				);
-			?></div>
-			<p style="color:#777;font-size:12px">Adjust the path to wherever <code>mcp-server/index.js</code> lives on your machine.</p>
+			<p style="margin-bottom:6px">API base URL — enter this with the token in your agent:</p>
+			<div class="cb-code" id="cb-scmd"><button type="button" class="cb-copy" data-copy="cb-scmd">Copy</button><?php echo esc_html( $base_url ); ?></div>
 		</div>
 		<?php endif; ?>
 
@@ -935,8 +941,8 @@ function claude_bridge_admin_page() {
 		<div class="cb-card">
 			<h2>Permanent token <span style="font-weight:400;color:#777">(set once, no expiry)</span></h2>
 			<p style="color:#646970;font-size:13px;margin-top:0">
-				A permanent token never expires and isn't locked to one client, so you configure Claude Code <strong>once</strong> and never touch it again. Pair it with the IP allowlist below — that's what keeps it safe.
-				<?php echo $static_const ? '<br><span class="cb-badge cb-warn">overridden</span> a <code>CLAUDE_BRIDGE_STATIC_TOKEN</code> constant in wp-config.php is set and takes precedence over this field.' : ''; ?>
+				A permanent token never expires and isn't locked to one client, so you configure your agent <strong>once</strong> and never touch it again. Pair it with the IP allowlist below — that's what keeps it safe.
+				<?php echo $static_const ? '<br><span class="cb-badge cb-warn">overridden</span> a token constant in wp-config.php is set and takes precedence over this field.' : ''; ?>
 			</p>
 			<div class="cb-grid" style="margin-bottom:12px">
 				<div>Status</div><div><?php echo ( $static_set || $static_const )
@@ -945,14 +951,14 @@ function claude_bridge_admin_page() {
 			</div>
 			<form method="post">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="settoken" />
+				<input type="hidden" name="remote_agent_action" value="settoken" />
 				<input type="text" name="static_token" class="regular-text" placeholder="leave blank to auto-generate a strong token" style="width:100%;max-width:560px;font-family:Menlo,Consolas,monospace" />
 				<?php submit_button( $static_set ? 'Replace permanent token' : 'Set permanent token', 'primary', 'submit', false ); ?>
 			</form>
 			<?php if ( $static_set ) : ?>
 			<form method="post" style="margin-top:10px">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="cleartoken" />
+				<input type="hidden" name="remote_agent_action" value="cleartoken" />
 				<?php submit_button( 'Remove permanent token', 'delete', 'submit', false ); ?>
 			</form>
 			<?php endif; ?>
@@ -963,7 +969,7 @@ function claude_bridge_admin_page() {
 			<h2>Connection settings <span style="font-weight:400;color:#777">(no wp-config / cPanel needed)</span></h2>
 			<form method="post">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="settings" />
+				<input type="hidden" name="remote_agent_action" value="settings" />
 				<p style="margin:0 0 4px"><strong>Allowed IPs</strong> <span style="color:#777;font-size:12px">— comma-separated. When set, only these IPs can connect (even with a valid token). Leave blank for no IP limit.</span></p>
 				<input type="text" name="allowlist" class="regular-text" value="<?php echo esc_attr( $allowlist ); ?>" placeholder="e.g. 106.201.228.92, 1.2.3.4" style="width:100%;max-width:560px" />
 				<br><?php submit_button( 'Save settings', 'primary', 'submit', false ); ?>
@@ -975,7 +981,7 @@ function claude_bridge_admin_page() {
 			<h2>Security</h2>
 			<form method="post">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="https" />
+				<input type="hidden" name="remote_agent_action" value="https" />
 				<label><input type="checkbox" name="require_https" <?php checked( $req_https, 1 ); ?> /> Require HTTPS for remote requests (local IPs exempt)</label>
 				<?php submit_button( 'Save', 'secondary', 'submit', false ); ?>
 			</form>
@@ -989,7 +995,7 @@ function claude_bridge_admin_page() {
 
 		<!-- CAPABILITIES -->
 		<div class="cb-card">
-			<h2>What Claude can do once connected</h2>
+			<h2>What the agent can do once connected</h2>
 			<div class="cb-cap">
 				• Read / write / delete any file (themes, BeTheme, Elementor, plugins)<br>
 				• Revert any write/delete — every change is auto-backed-up<br>
@@ -1022,7 +1028,7 @@ function claude_bridge_admin_page() {
 			</table>
 			<form method="post" style="margin-top:10px">
 				<?php wp_nonce_field( 'claude_bridge_nonce' ); ?>
-				<input type="hidden" name="claude_bridge_action" value="clearlog" />
+				<input type="hidden" name="remote_agent_action" value="clearlog" />
 				<button class="button button-small">Clear log</button>
 			</form>
 			<?php endif; ?>

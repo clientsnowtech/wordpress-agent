@@ -1,5 +1,5 @@
 ---
-description: Ping ONE WP Claude Agent site. Default = the site for your current folder. Never pings all sites unless explicitly told.
+description: Ping ONE Remote Agent site. Default = the site for your current folder. Never pings all sites unless explicitly told.
 argument-hint: [site-domain | --all]
 allowed-tools: Bash(pwd), Bash(claude mcp:*)
 ---

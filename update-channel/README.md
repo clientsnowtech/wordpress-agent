@@ -1,4 +1,4 @@
-# WP Claude Agent — update channel
+# Remote Agent (formerly WP Claude Agent) — update channel
 
 > **From 1.5.0 the plugin updates from the Powerhouse server**
 > (`https://powerhouse.clientsnow.in/api/plugin-update.php?slug=wp-claude-agent`),
