@@ -4,7 +4,7 @@ Tags: ai agent, mcp, remote management, developer tools
 Requires at least: 5.8
 Tested up to: 6.7
 Requires PHP: 7.4
-Stable tag: 1.5.1
+Stable tag: 1.5.2
 License: GPL-2.0+
 
 Connects this WordPress site to your remote AI coding agent via a session token and REST API: read and write files, run database queries, run PHP, manage plugins and options, upload media.
@@ -17,6 +17,9 @@ A token grants complete control of the site (remote code execution). Use it only
 
 == Upgrade Notice ==
 
+= 1.5.2 =
+New tokens come with a ready-to-paste connect line.
+
 = 1.5.1 =
 Renamed to Remote Agent. Settings, tokens and connections are unchanged.
 
@@ -24,6 +27,10 @@ Renamed to Remote Agent. Settings, tokens and connections are unchanged.
 Updates now come from the Powerhouse update server and are checksum-verified before they install. The update-manifest setting is removed.
 
 == Changelog ==
+
+= 1.5.2 =
+* New session keys and permanent tokens now show a ready-to-paste `/wp-connect <domain> <token>` line with a Copy button.
+* Fixed: the token expiry and activity log times are now shown in the site timezone instead of UTC.
 
 = 1.5.1 =
 * The plugin is now called Remote Agent, and its admin page is Tools → Remote Agent.

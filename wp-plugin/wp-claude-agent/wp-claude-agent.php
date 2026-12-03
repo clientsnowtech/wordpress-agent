@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Remote Agent
  * Description: Connects this WordPress site to your remote AI coding agent via a session token + REST API. Lets the agent read/write files, run DB queries, eval PHP, manage plugins/options, and upload media. FULL POWER — use only on sites you own.
- * Version: 1.5.1
+ * Version: 1.5.2
  * Author: ClientsNow
  * License: GPL-2.0+
  * Requires at least: 5.8
@@ -32,7 +32,7 @@ define( 'CLAUDE_BRIDGE_DEFAULT_TTL', 8 * HOUR_IN_SECONDS );        // session le
 define( 'CLAUDE_BRIDGE_LOG_MAX', 60 );                             // audit entries kept
 define( 'CLAUDE_BRIDGE_MAX_FAILS', 8 );                            // failed token tries...
 define( 'CLAUDE_BRIDGE_LOCKOUT', 15 * MINUTE_IN_SECONDS );         // ...before IP lockout
-define( 'CLAUDE_BRIDGE_VERSION', '1.5.1' );                        // keep in sync with header
+define( 'CLAUDE_BRIDGE_VERSION', '1.5.2' );                        // keep in sync with header
 
 /* -------------------------------------------------------------------------
  * Over-the-air updates from the Powerhouse release server (checksum-verified)
@@ -816,6 +816,7 @@ function claude_bridge_admin_page() {
 	$owner      = get_option( CLAUDE_BRIDGE_OPT_CLIENT );
 	$base_url   = rest_url( CLAUDE_BRIDGE_NS );
 	$is_https   = ( strpos( $base_url, 'https://' ) === 0 );
+	$site_addr  = untrailingslashit( preg_replace( '#^https?://#i', '', home_url() ) ); // for the /wp-connect line
 	$log        = array_reverse( (array) get_option( CLAUDE_BRIDGE_OPT_LOG, array() ) );
 	$allowlist  = (string) get_option( CLAUDE_BRIDGE_OPT_ALLOWLIST, '' );
 	$static_set = (string) get_option( CLAUDE_BRIDGE_OPT_STATIC, '' ) !== '';
@@ -862,7 +863,7 @@ function claude_bridge_admin_page() {
 					</form>
 				</div>
 				<div>Token</div><div><?php echo $has_active
-					? '<span class="cb-badge cb-on">Active</span> expires <strong>' . esc_html( date_i18n( 'Y-m-d H:i', $exp ) ) . '</strong>'
+					? '<span class="cb-badge cb-on">Active</span> expires <strong>' . esc_html( wp_date( 'Y-m-d H:i', $exp ) ) . '</strong>'
 					: '<span class="cb-badge cb-off">None</span>'; ?></div>
 				<div>Locked to client</div><div><?php echo $owner ? '<code>' . esc_html( $owner ) . '</code>' : '<span class="cb-badge cb-warn">unclaimed</span> <span style="color:#777">first caller claims it</span>'; ?></div>
 				<div>Transport</div><div><?php echo $is_https ? '<span class="cb-badge cb-on">HTTPS</span>' : '<span class="cb-badge cb-bad">HTTP</span> <span style="color:#b32d2e">insecure for remote use</span>'; ?></div>
@@ -897,7 +898,9 @@ function claude_bridge_admin_page() {
 		<div class="cb-card" style="border-color:#aedcb6">
 			<h2>✅ New session key — copy now (shown once)</h2>
 			<div class="cb-code" id="cb-token"><button type="button" class="cb-copy" data-copy="cb-token">Copy</button><?php echo esc_html( $new_token ); ?></div>
-			<p style="margin-bottom:6px">API base URL — enter this with the token in your agent:</p>
+			<p style="margin-bottom:6px">Ready to paste — connect this site in your agent:</p>
+			<div class="cb-code" id="cb-cmd-connect"><button type="button" class="cb-copy" data-copy="cb-cmd-connect">Copy</button><?php echo esc_html( '/wp-connect ' . $site_addr . ' ' . $new_token ); ?></div>
+			<p style="margin-bottom:6px">API base URL — for manual setup with the token:</p>
 			<div class="cb-code" id="cb-cmd"><button type="button" class="cb-copy" data-copy="cb-cmd">Copy</button><?php echo esc_html( $base_url ); ?></div>
 		</div>
 		<?php endif; ?>
@@ -932,7 +935,9 @@ function claude_bridge_admin_page() {
 		<div class="cb-card" style="border-color:#aedcb6">
 			<h2>✅ Permanent token set — copy now</h2>
 			<div class="cb-code" id="cb-stoken"><button type="button" class="cb-copy" data-copy="cb-stoken">Copy</button><?php echo esc_html( $new_static ); ?></div>
-			<p style="margin-bottom:6px">API base URL — enter this with the token in your agent:</p>
+			<p style="margin-bottom:6px">Ready to paste — connect this site in your agent:</p>
+			<div class="cb-code" id="cb-scmd-connect"><button type="button" class="cb-copy" data-copy="cb-scmd-connect">Copy</button><?php echo esc_html( '/wp-connect ' . $site_addr . ' ' . $new_static ); ?></div>
+			<p style="margin-bottom:6px">API base URL — for manual setup with the token:</p>
 			<div class="cb-code" id="cb-scmd"><button type="button" class="cb-copy" data-copy="cb-scmd">Copy</button><?php echo esc_html( $base_url ); ?></div>
 		</div>
 		<?php endif; ?>
@@ -1018,7 +1023,7 @@ function claude_bridge_admin_page() {
 				<tbody>
 				<?php foreach ( $log as $row ) : ?>
 					<tr>
-						<td><?php echo esc_html( date_i18n( 'm-d H:i:s', $row['time'] ) ); ?></td>
+						<td><?php echo esc_html( wp_date( 'm-d H:i:s', $row['time'] ) ); ?></td>
 						<td><code><?php echo esc_html( $row['ip'] ); ?></code></td>
 						<td><code><?php echo esc_html( $row['action'] ); ?></code></td>
 						<td><?php echo $row['detail'] ? '<code>' . esc_html( wp_json_encode( $row['detail'] ) ) . '</code>' : ''; ?></td>
